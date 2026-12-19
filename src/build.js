@@ -1,4 +1,6 @@
-import { join, dirname } from "path";
+import { join, dirname, basename, resolve, sep } from "path";
+import { realpathSync } from "fs";
+import { homedir } from "os";
 import { fileURLToPath } from "url";
 import { DateTime } from "luxon";
 
@@ -20,6 +22,48 @@ import {
 } from "./common.js";
 import { rm } from "fs/promises";
 
+// Resolve symlinks for the part of the path that exists, so a symlinked
+// output folder cannot slip past the check below.
+const canonicalPath = (path) => {
+  let current = resolve(path);
+  const rest = [];
+  for (;;) {
+    try {
+      return join(realpathSync(current), ...rest);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return resolve(path);
+      rest.unshift(basename(current));
+      current = parent;
+    }
+  }
+};
+
+const containsPath = (parent, child) =>
+  child === parent ||
+  child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+
+// The build deletes the output folder recursively, so refuse any output
+// that overlaps the pages/resources folders in either direction, and any
+// output that is the current folder, the home folder, or a parent of
+// either (the filesystem root is a parent of both).
+const assertSafeOutputPath = (outputPath, pagesPath, resourcesPath) => {
+  const output = canonicalPath(outputPath);
+  const sources = [pagesPath, resourcesPath].map(canonicalPath);
+  const anchors = [process.cwd(), homedir()].map(canonicalPath);
+  const overlapsSource = sources.some(
+    (source) => containsPath(output, source) || containsPath(source, output)
+  );
+  const coversAnchor = anchors.some((anchor) => containsPath(output, anchor));
+  if (overlapsSource || coversAnchor) {
+    throw new Error(
+      `Refusing to delete output folder "${output}": it overlaps the ` +
+        `pages, resources, current, or home folder. ` +
+        `Choose a separate output folder, for example "./_site".`
+    );
+  }
+};
+
 /**
  * Copy pages to site with processing
  * @param {Object} options - Options for copying pages
@@ -33,6 +77,8 @@ export const copyPagesToSite = async (options) => {
     pagesPath = "./pages",
     outputPath = "./_site",
   } = options;
+
+  assertSafeOutputPath(outputPath, pagesPath, resourcesPath);
 
   const dataPath = join(resourcesPath, "data.yaml");
   const templatesPath = join(resourcesPath, "templates");
@@ -152,15 +198,8 @@ export const copyPagesToSite = async (options) => {
     md,
   });
 
-  try {
-    await rm(outputPath, { recursive: true, force: true });
-    await createFolderIfNotExists(outputPath);
-    await copyDirRecursive(pagesPath, outputPath, fileFormatHandlers);
-    console.log(`Pages copied from ${pagesPath} to ${outputPath} successfully`);
-  } catch (error) {
-    console.error(
-      `Error copying pages from ${pagesPath} to ${outputPath}:`,
-      error
-    );
-  }
+  await rm(outputPath, { recursive: true, force: true });
+  await createFolderIfNotExists(outputPath);
+  await copyDirRecursive(pagesPath, outputPath, fileFormatHandlers);
+  console.log(`Pages copied from ${pagesPath} to ${outputPath} successfully`);
 };

@@ -2,7 +2,7 @@
 
 import { Command } from 'commander';
 import { copyPagesToSite } from './build.js';
-import pkg from '../package.json' assert { type: 'json' };
+import pkg from '../package.json' with { type: 'json' };
 
 const { version, name, description } = pkg;
 const program = new Command();
@@ -20,11 +20,17 @@ program
   .option('-o, --output <path>', 'Path to destination directory', './_site')
   .action(async (options) => {
     console.log('Building site with options:', options);
-    await copyPagesToSite({
-      resourcesPath: options.resources,
-      pagesPath: options.pages,
-      outputPath: options.output,
-    });
+    try {
+      await copyPagesToSite({
+        resourcesPath: options.resources,
+        pagesPath: options.pages,
+        outputPath: options.output,
+      });
+    } catch (error) {
+      console.error('Build failed:', error.message);
+      process.exitCode = 1;
+      return;
+    }
     console.log('Build completed successfully!');
   });
 
