@@ -7,7 +7,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import { minify } from "html-minifier-terser";
 import yaml from "js-yaml";
@@ -55,7 +55,7 @@ const generateSlug = (text) => {
     .toLowerCase()
     .replace(/[^\w\s-]/g, "") // Remove special characters
     .replace(/\s+/g, "-") // Replace spaces with hyphens
-    .trim();
+    .replace(/^-+|-+$/g, ""); // No leading or trailing hyphens
 };
 
 /**
@@ -64,14 +64,14 @@ const generateSlug = (text) => {
  * @returns {object} Object with frontmatter and remaining content
  */
 const extractFrontmatter = (content) => {
-  const frontmatterMatch = content.match(/^---\r?\n([\s\S]+?)\r?\n---\r?\n/m);
+  const frontmatterMatch = content.match(/^\uFEFF?---\r?\n([\s\S]+?)\r?\n---\r?\n/);
   let frontmatter = {};
   let contentWithoutFrontmatter = content;
 
   if (frontmatterMatch) {
     frontmatter = safeYamlLoad(frontmatterMatch[1]);
     contentWithoutFrontmatter = content
-      .substring(frontmatterMatch[0].length)
+      .substring(frontmatterMatch.index + frontmatterMatch[0].length)
       .trim();
   }
 
@@ -118,24 +118,40 @@ export const isObject = (item) => {
   return item && typeof item === "object" && !Array.isArray(item);
 };
 
+// Clone plain objects and arrays; anything else (Date, functions, ...)
+// passes through as-is instead of being rebuilt from its entries.
+const isPlainObject = (value) =>
+  isObject(value) &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+const cloneValue = (value) => {
+  if (Array.isArray(value)) return value.map(cloneValue);
+  if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, cloneValue(entry)])
+    );
+  }
+  return value;
+};
+
 // Helper function for deep merging objects
 export const deepMerge = (target, ...sources) => {
   // Create a clone of the target to avoid mutation
-  const result = isObject(target) ? { ...target } : target;
+  const result = cloneValue(target);
 
   if (!sources.length) return result;
   const source = sources.shift();
 
   if (isObject(result) && isObject(source)) {
     for (const key in source) {
-      if (isObject(source[key])) {
+      if (isPlainObject(source[key])) {
         // Create or use existing object (without mutation)
         result[key] = result[key] || {};
         // Recursively merge the nested object
         result[key] = deepMerge(result[key], source[key]);
       } else {
-        // Simple assignment for non-objects
-        result[key] = source[key];
+        // Copy plain values so the result shares nothing with the source
+        result[key] = cloneValue(source[key]);
       }
     }
   }
@@ -166,35 +182,13 @@ export const createTemplateRenderer = (options = {}) => {
 };
 
 export const createFolderIfNotExists = async (folder) => {
-  try {
-    await mkdir(folder, { recursive: true });
-    console.log(`Created folder: ${folder}`);
-  } catch (error) {
-    console.error(`Error creating folder ${folder}:`, error);
-  }
+  await mkdir(folder, { recursive: true });
+  console.log(`Created folder: ${folder}`);
 };
 
 // Helper function to generate URL from file path
 const generateUrlFromPath = (basePath, filePath) => {
-  // Normalize basePath to ensure consistent handling
-  const normalizedBasePath = basePath.endsWith("/") ? basePath : basePath + "/";
-
-  // Calculate URL using path operations for robustness
-  let relativePath = "";
-
-  // Remove any reference to the basePath directory
-  if (filePath.includes(normalizedBasePath)) {
-    relativePath = filePath.split(normalizedBasePath)[1] || "";
-  } else if (filePath.includes(normalizedBasePath.substring(1))) {
-    // Handle case without leading dot or slash
-    relativePath = filePath.split(normalizedBasePath.substring(1))[1] || "";
-  } else if (filePath.includes(normalizedBasePath.replace("./", ""))) {
-    // Handle case without leading ./
-    relativePath =
-      filePath.split(normalizedBasePath.replace("./", ""))[1] || "";
-  } else {
-    relativePath = filePath;
-  }
+  const relativePath = relative(basePath, filePath).split(sep).join("/");
 
   // Process the path and ensure it starts with '/'
   let url = relativePath
@@ -782,22 +776,18 @@ const copyFileWithProcessing = async (
 export const copyDirRecursive = async (src, dest, fileFormatHandlers) => {
   await createFolderIfNotExists(dest);
 
-  try {
-    const entries = await readdir(src, { withFileTypes: true });
+  const entries = await readdir(src, { withFileTypes: true });
 
-    for (const entry of entries) {
-      const srcPath = join(src, entry.name);
-      const destPath = join(dest, entry.name);
+  for (const entry of entries) {
+    const srcPath = join(src, entry.name);
+    const destPath = join(dest, entry.name);
 
-      if (entry.isDirectory()) {
-        // Recursive call for directories
-        await copyDirRecursive(srcPath, destPath, fileFormatHandlers);
-      } else {
-        // Process and copy the file
-        await copyFileWithProcessing(srcPath, destPath, fileFormatHandlers);
-      }
+    if (entry.isDirectory()) {
+      // Recursive call for directories
+      await copyDirRecursive(srcPath, destPath, fileFormatHandlers);
+    } else {
+      // Process and copy the file
+      await copyFileWithProcessing(srcPath, destPath, fileFormatHandlers);
     }
-  } catch (error) {
-    console.error(`Error copying directory ${src}:`, error);
   }
 };

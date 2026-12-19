@@ -49,5 +49,8 @@
   "bugs": {
     "url": "https://github.com/yuusoft-org/sitic/issues"
   },
-  "homepage": "https://github.com/yuusoft-org/sitic#readme"
+  "homepage": "https://github.com/yuusoft-org/sitic#readme",
+  "scripts": {
+    "test": "node --test"
+  }
 }
